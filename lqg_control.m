@@ -1,22 +1,31 @@
 clc; clear; close all;
 
+
+%import variables from previous sections, including
+% equilibrium states, controls, and linearized model
 run("system_model.m");
 run("linear_model.m");
 
-% generate C matrix
+% generate C matrix based on observed states
 observed_gens = [1 4 5 7 9 10 13 14];
 C = zeros(16,32);
 for i=1:8
     C(i, observed_gens(i))=1;
     C(i+8, observed_gens(i)+16)=1;
 end
-%construct Q 
+
+%construct Q matrix
+%constants for relative penalization of different objectives
 alpha=1; %neighborhood angle deviations
 beta=1; %boundary angle deviations
-gamma=1; %frequency deviations
+gamma=20; %frequency deviations
+eta=1; %control penalty
 Q = zeros(32);
 
 %neighborhood angle deviation cost
+% compute portion of Q that comes from the penalization of angle
+% differences between generators in the same neighborhood
+% ex: alpha*(delta_i - delta_j)^2, alpha*(delta_i - delta_(j+1))^2, ...
 for k=1:numel(areas)
     a = areas{k};
     len = numel(a);
@@ -50,22 +59,29 @@ for i=1:16
 end
 
 %R matrix
-R=eye(16);
+R=eta*eye(16);
+
+%LQR solution
+[F,K,~] = lqr(A,B,Q,R);
+
+
 w1=eye(32);
 w2=eye(16);
-
-[K,~,~] = lqr(A,B,Q,R);
-
 [S,~,~] = lqr(A', C', w1, w2); %calculate S
 S=S';
 
+%lqg-lqr eigenvalue table
+sys = ss(A-B*F,zeros(32,16),eye(32), zeros(32, 16));
+[wn, zeta, p] = damp(sys)
+
+
 %model lqg system
-A_lqg = [A -B*K; S*C A-B*K-S*C];
+A_lqg = [A -B*F; S*C A-B*F-S*C];
 B_lqg = [eye(32), zeros(32, 16); zeros(32) S];
 lqg_sys = ss(A_lqg, B_lqg, eye(64), zeros(64,48));
 
 %% linear simulation
-t_sim= 0:0.01:30;
+t_sim= 0:0.01:60;
 %noise=zeros(numel(t_sim), 48);
 sigma_process = 0.01;
 sigma_measure = 0.01;
@@ -91,13 +107,31 @@ y_hat0=zeros(32,1);
 %initial conditions
 xe = [delta0; omega0];
 x0 = xe;
-x0(1) = x0(1) + deg2rad(2);
+
+%For repeatable randomness in initial conditions
+rng(9);
+
+for i=1:16
+    x0(i) = x0(i) + deg2rad(30*rand-15);
+end
+
+for i=17:32
+    x0(i) = x0(i) + 2*pi*0.3*(2*rand-1);
+end
+
 xdev0 = x0 - xe;
 y_hat0=zeros(32,1);
-t_sim= 0:0.01:30;
+t_sim= 0:0.05:60;
+
+%noise
+SNR_process = 25;
+SNR_sensor = 25;
+
+v1 = awgn(zeros(numel(t_sim),32), SNR_process);
+v2 = awgn(zeros(numel(t_sim),16), SNR_sensor);
 
 f = @(t,x) f_lqg(t,x,M,d,W,ei,ej, ...
-    u0,K,S,A,B,C, xe);
+    u0,F,S,A,B,C,xe, v1, v2, t_sim);
 opts = odeset('RelTol',1e-8,'AbsTol',1e-10);
 [t,x] = ode45(f,t_sim,[x0 y_hat0], opts);
 
@@ -115,6 +149,7 @@ omega = x(:,n+1:2*n);
 
 %plot frequency per neighborhood
 figure;
+sgtitle("\alpha ="+ alpha + ", \beta = " + beta + ", \gamma = " + gamma + ", \eta = " + eta, "FontSize", 22);
 for i=1:numel(areas)
     a = areas{i};
     len = numel(a);
@@ -124,8 +159,9 @@ for i=1:numel(areas)
         nbrhd_omegas(:, j) = omega(:, a(j));
     end
     subplot(2,2,i);
-    plot(t,nbrhd_omegas/(2*pi),'LineWidth',1.2);
+    plot(t,nbrhd_omegas/(2*pi),'LineWidth',2);
     legend("Generator " + string(a), 'Location', 'best');
+    grid on;
     hold off;
     xlabel('Time (s)');
     ylabel('Frequency Deviation (Hz)');
@@ -133,7 +169,7 @@ for i=1:numel(areas)
 end
 
 
-function dz = f_lqg(~,z,M,d,W,ei,ej,u0,K,S,A,B,C,xe)
+function dz = f_lqg(t,z,M,d,W,ei,ej,u0,K,S,A,B,C,xe,v1,v2, t_sim)
 
 n = length(M);
 
@@ -169,10 +205,10 @@ u = u0 + du;
 ddelta = omega;
 domega = (u-d.*omega-Pe)./M;
 
-dx = [ddelta; domega];
+dx = [ddelta; domega]+interp1(t_sim,v1,t,'linear')';
 
 % Kalman filter
-y = C*xdev;
+y = C*xdev +interp1(t_sim,v2,t,'linear')';
 dxhat = A*xhat + B*du + S*(y-C*xhat);
 
 % Combined dynamics

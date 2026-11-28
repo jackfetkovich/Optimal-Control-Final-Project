@@ -1,6 +1,4 @@
 clc; clear; close all;
-
-
 %import variables from previous sections, including
 % equilibrium states, controls, and linearized model
 run("system_model.m");
@@ -18,8 +16,8 @@ end
 %constants for relative penalization of different objectives
 alpha=1; %neighborhood angle deviations
 beta=1; %boundary angle deviations
-gamma=20; %frequency deviations
-eta=1; %control penalty
+gamma=1; %frequency deviations
+eta=0.2; %control penalty
 Q = zeros(32);
 
 %neighborhood angle deviation cost
@@ -83,11 +81,11 @@ lqg_sys = ss(A_lqg, B_lqg, eye(64), zeros(64,48));
 %% linear simulation
 t_sim= 0:0.01:60;
 %noise=zeros(numel(t_sim), 48);
-sigma_process = 0.01;
+sigma_delta = 0.01;
 sigma_measure = 0.01;
 
 %process and measurement noise
-v1 = sigma_process*randn(numel(t_sim),32);
+v1 = sigma_delta*randn(numel(t_sim),32);
 v2 = sigma_measure*randn(numel(t_sim),16);
 
 noise=[v1 v2];
@@ -119,16 +117,21 @@ for i=17:32
     x0(i) = x0(i) + 2*pi*0.3*(2*rand-1);
 end
 
+
 xdev0 = x0 - xe;
 y_hat0=zeros(32,1);
 t_sim= 0:0.05:60;
+xdev0
 
 %noise
-SNR_process = 25;
-SNR_sensor = 25;
+sigma_delta = deg2rad(0.1); % 0.1 degrees
+sigma_omega = 2*pi*0.01;% 0.01 hz
+sigma_sensor = 0.005;
 
-v1 = awgn(zeros(numel(t_sim),32), SNR_process);
-v2 = awgn(zeros(numel(t_sim),16), SNR_sensor);
+
+v1 = [sigma_delta * randn(numel(t_sim),16),...
+    sigma_omega * randn(numel(t_sim),16)];
+v2 = sigma_sensor * randn(numel(t_sim),16);
 
 f = @(t,x) f_lqg(t,x,M,d,W,ei,ej, ...
     u0,F,S,A,B,C,xe, v1, v2, t_sim);
@@ -148,7 +151,10 @@ omega = x(:,n+1:2*n);
 %title('LQG Controlled Rotor Angles');
 
 %plot frequency per neighborhood
-figure;
+fig = figure;
+fig.Units = 'pixels';
+fig.Position(3:4) = [1600 900];
+
 sgtitle("\alpha ="+ alpha + ", \beta = " + beta + ", \gamma = " + gamma + ", \eta = " + eta, "FontSize", 22);
 for i=1:numel(areas)
     a = areas{i};
@@ -167,6 +173,12 @@ for i=1:numel(areas)
     ylabel('Frequency Deviation (Hz)');
     title("Neighborhood " + i + " Frequency Deviation");
 end
+
+filename = sprintf('frequency_a%.2f_b%.2f_g%.2f_e%.2f.png', ...
+    alpha, beta, gamma, eta);
+
+set(fig, 'PaperPositionMode', 'auto');
+print(fig, filename, '-dpng', '-r0');
 
 
 function dz = f_lqg(t,z,M,d,W,ei,ej,u0,K,S,A,B,C,xe,v1,v2, t_sim)
@@ -192,25 +204,28 @@ for k = 1:length(ei)
     Pe(j) = Pe(j) - Pij;
 end
 
-% Deviation from nominal equilibrium
+%state is deviation, not absolute state
 xdev = x-xe;
 
-% LQG control
+%lqr
 du = -K*xhat;
 
-% Total mechanical input
+%control input
 u = u0 + du;
 
-% Nonlinear plant dynamics
+%dynamics
 ddelta = omega;
 domega = (u-d.*omega-Pe)./M;
 
+%state differential update with additive noise
+%interpolation of noise is required because ode45 uses adaptive timesteps
+% for computation, even if the output is in fixed timesteps
 dx = [ddelta; domega]+interp1(t_sim,v1,t,'linear')';
 
-% Kalman filter
+%kf- uses interpolation for the same reasoning as dx
 y = C*xdev +interp1(t_sim,v2,t,'linear')';
 dxhat = A*xhat + B*du + S*(y-C*xhat);
 
-% Combined dynamics
+%total dynamics
 dz = [dx; dxhat];
 end

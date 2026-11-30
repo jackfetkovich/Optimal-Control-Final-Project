@@ -16,8 +16,8 @@ end
 %constants for relative penalization of different objectives
 alpha=1; %neighborhood angle deviations
 beta=1; %boundary angle deviations
-gamma=1; %frequency deviations
-eta=0.2; %control penalty
+gamma=0.1; %frequency deviations
+eta=1; %control penalty
 Q = zeros(32);
 
 %neighborhood angle deviation cost
@@ -114,7 +114,7 @@ for i=1:16
 end
 
 for i=17:32
-    x0(i) = x0(i) + 2*pi*0.3*(2*rand-1);
+    x0(i) = x0(i) + 0.3*(2*rand-1);
 end
 
 
@@ -165,12 +165,12 @@ for i=1:numel(areas)
         nbrhd_omegas(:, j) = omega(:, a(j));
     end
     subplot(2,2,i);
-    plot(t,nbrhd_omegas/(2*pi),'LineWidth',2);
+    plot(t,nbrhd_omegas,'LineWidth',2);
     legend("Generator " + string(a), 'Location', 'best');
     grid on;
     hold off;
     xlabel('Time (s)');
-    ylabel('Frequency Deviation (Hz)');
+    ylabel('Frequency Deviation (pu)');
     title("Neighborhood " + i + " Frequency Deviation");
 end
 

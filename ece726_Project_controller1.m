@@ -1,11 +1,9 @@
-%% ============================================================
-% CONTROLLER 1: INFINITE-HORIZON TRACKING LQR
-% =============================================================
+clc; clear; close all;
+
+run("system_model.m");
+run("linear_model.m");
 
 n = 16;
-
-%% 1. Define frequency tracking outputs
-
 trackedGens = [4 5 10 13];
 
 C = zeros(4,2*n);
@@ -16,8 +14,7 @@ end
 
 ry = 0.1*ones(4,1);
 
-%% 2. Construct weighting matrices
-
+% Construct weighting matrices
 q_omega = 1000;
 
 Qy = q_omega*eye(4);
@@ -25,159 +22,83 @@ Qy = q_omega*eye(4);
 Q = C'*Qy*C;
 Q2 = eye(16);
 Q = blkdiag(zeros(16,16),eye(16))+Q;
-R = eye(n);
+r_mult = 0.1;
+R = r_mult*eye(n);
 
-%% 3. Remove common angle mode
-
+% Remove common angle mode
 T = null(ones(1,n));
-
 H = blkdiag(T',eye(n));
-
 A_red = H*A*H';
 B_red = H*B;
 C_red = C*H';
-
 Q_red = H*Q*H';
 
-%% 4. Solve algebraic Riccati equation
-
+% Solve algebraic Riccati equation
 [F_red,P,eigCL] = lqr(A_red,B_red,Q_red,R);
-
 Acl_red = A_red-B_red*F_red;
 
-%% 5. Calculate tracking bias matrix
+% Calculate tracking bias matrix
 
 Pi = Acl_red'\(C_red'*Qy);
-
 S = -(R\B_red')*Pi;
 
-%% 6. Recover full-state feedback gain
+% Recover full-state feedback gain
 
 F = F_red*H;
-
 Acl = A-B*F;
 
-%% 7. Display controller matrices
+%initial conditions
 
-disp('State-feedback matrix F:');
-disp(F);
-
-disp('Tracking bias matrix S:');
-disp(S);
-
-%% 8. Verify closed-loop stability
-
-fprintf('Reduced maximum real eigenvalue: %.6e\n', ...
-        max(real(eig(Acl_red))));
-
-fprintf('Number of full-system zero eigenvalues: %d\n', ...
-        sum(abs(eig(Acl)) < 1e-7));
-
-%% 9. Calculate theoretical steady-state output
-
-z_ss = -(Acl_red\(B_red*S*ry));
-
-y_ss = C_red*z_ss;
-
-disp(table(trackedGens',ry,y_ss,ry-y_ss, ...
-    'VariableNames', ...
-    {'Generator','Reference','SteadyState','Error'}));
-
-%% 10. Initial conditions
-
-xe = [delta0; zeros(n,1)];
-
+xe = [delta0; omega0];
 x0 = xe;
 
-% Initial disturbance of generator 1
-x0(1) = x0(1) + deg2rad(2);
+%For repeatable randomness in initial conditions
+rng(9);
 
-% Linearized model uses deviation coordinates
-x0_dev = x0-xe;
+for i=1:16
+    x0(i) = x0(i) + deg2rad(30*rand-15);
+end
 
-%% 11. Simulate original 32-state linear system
+for i=17:32
+    x0(i) = x0(i) + 0.3*(2*rand-1);
+end
 
-Ts = 0.01;
+x0_dev = x0 - xe;
 
-tspan = (0:Ts:60)';
+%simulate non-linear system
+t_sim = 0:0.05:60;
 
-sys = ss(Acl,B*S,eye(2*n),zeros(2*n,4));
+f = @(t,x) f_lqr(t,x,M,d,W,ei,ej, ...
+    u0,F,S,ry,xe);
 
-U = repmat(ry',length(tspan),1);
+opts = odeset('RelTol',1e-8,'AbsTol',1e-10);
+[t,x] = ode45(f,t_sim,x0, opts);
 
-[xlin,t] = lsim(sys,U,tspan,x0_dev);
+% Extract generator speeds
+omega = x(:,n+1:2*n);
 
-%% 12. Extract angle and frequency deviations
-
-delta_lin = xlin(:,1:n);
-
-omega_lin = xlin(:,n+1:2*n);
-
-%% 13. Plot rotor angles
-
-figure('Color','w');
-
-plot(t,delta_lin,'LineWidth',1.2);
-
-grid on;
-xlabel('Time (s)');
-ylabel('Rotor angle deviation (rad)');
-title('Tracking-LQR: Rotor Angles');
-
-%% 14. Plot all generator speeds
-
-figure('Color','w');
-
-plot(t,omega_lin,'LineWidth',1.2);
+% plot boundary generator speeds
+fig = figure;
+fig.Units = 'pixels';
+fig.Position(3:4) = [1600 900];
+plot(t,omega(:,trackedGens));
 hold on;
-
-yline(0.1,'k--','Reference','LineWidth',1.5);
-
-grid on;
-xlabel('Time (s)');
-ylabel('Rotor speed deviation');
-title('Tracking-LQR: All Generator Speeds');
-
-%% 15. Plot boundary generator speeds
-
-figure('Color','w');
-
-plot(t,omega_lin(:,trackedGens),'LineWidth',1.5);
-hold on;
-
-yline(0.1,'k--','Reference','LineWidth',1.5);
+yline(ry(1),'k--','Reference','LineWidth',1.5);
 
 grid on;
 xlabel('Time (s)');
-ylabel('Rotor speed deviation');
-
-legend('Generator 4','Generator 5', ...
-       'Generator 10','Generator 13','Reference', ...
+ylabel('Frequency Deviation (pu)');
+title_str = "Tracking LQR, q=" + q_omega + ", r= " + r_mult;
+title(title_str);
+legend('Gen 4','Gen 5','Gen 10','Gen 13','Reference', ...
        'Location','best');
+filename = sprintf('tracking_lqr_q%.2f_r%.2f.png', ...
+    q_omega, r_mult);
 
-title('Tracking-LQR: Boundary Generator Speeds');
+set(fig, 'PaperPositionMode', 'auto');
+print(fig, filename, '-dpng', '-r0');
 
-%% 16. Plot tracking error
-
-tracking_error = omega_lin(:,trackedGens)-ry';
-
-figure('Color','w');
-
-plot(t,tracking_error,'LineWidth',1.5);
-
-grid on;
-xlabel('Time (s)');
-ylabel('Tracking error');
-title('Boundary Generator Tracking Error');
-
-
-
-
-
-
-
-function dx = f_lqr(~,x,M,d,W,ei,ej,u0,K,S,R,B,xe)
-
+function dx = f_lqr(~,x,M,d,W,ei,ej,u0,F,S,ry,xe)
 n = length(M);
 
 delta = x(1:n);
@@ -196,10 +117,10 @@ for k = 1:length(ei)
 end
 
 % Deviation from nominal equilibrium
-xdev = x;
+xdev = x-xe;
 
 % LQR tracking control
-du = -K*xdev - R\(B'*S);
+du = -F*xdev + S*ry;
 
 % Total mechanical input
 u = u0 + du;
